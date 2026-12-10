@@ -7,9 +7,18 @@ import {
   isManagementOAuthProviderKey,
   normalizeManagementOAuthProviderKey,
 } from '@/utils/providerKeys';
+import { ANTIGRAVITY_ENTERPRISE_AUTH_MODE } from '@/utils/quota/constants';
 
 export type BuiltInOAuthProvider =
-  'codex' | 'anthropic' | 'antigravity' | 'kimi' | 'kimi-ai' | 'xai' | 'devin' | 'meta';
+  | 'codex'
+  | 'anthropic'
+  | 'antigravity'
+  | 'kimi'
+  | 'kimi-ai'
+  | 'xai'
+  | 'devin'
+  | 'meta'
+  | 'copilot';
 
 export interface OAuthStartResponse {
   url: string;
@@ -38,6 +47,19 @@ const normalizeProviderForManagementPath = (provider: string): string => {
   return key === 'anthropic' ? 'claude' : key;
 };
 
+export interface OAuthStartOptions {
+  /**
+   * Session-only proxy for this login and the credential it produces. The backend accepts it
+   * only in a POST body; blank values keep the original GET request.
+   */
+  proxyUrl?: string;
+  /**
+   * Antigravity only: sign in as a Google enterprise subscription licensed on this Google Cloud
+   * project. The backend then skips consumer onboarding and verifies the licence instead.
+   */
+  antigravityEnterpriseProject?: string;
+}
+
 export interface SiwcBindResponse {
   status: 'ok';
   url: string;
@@ -50,11 +72,29 @@ export const oauthApi = {
   startSiwcBind: (name: string, signal?: AbortSignal) =>
     apiClient.post<SiwcBindResponse>('/oauth/siwc/bind', { name }, signal ? { signal } : undefined),
 
-  startAuth: (provider: string, signal?: AbortSignal) => {
+  startAuth: (provider: string, signal?: AbortSignal, options: OAuthStartOptions = {}) => {
     const providerKey = normalizeProviderForManagementPath(provider);
     const params: Record<string, string | boolean> = { provider: providerKey };
     if (WEBUI_SUPPORTED.has(providerKey)) {
       params.is_webui = true;
+    }
+    const proxyUrl = options.proxyUrl?.trim();
+    const enterpriseProject =
+      providerKey === 'antigravity' ? options.antigravityEnterpriseProject?.trim() : undefined;
+    if (proxyUrl || enterpriseProject) {
+      // The backend rejects proxy_url in the query string, so everything moves to the body.
+      // Enterprise options travel the same way to keep the project out of the URL.
+      return apiClient.post<OAuthStartResponse>(
+        '/oauth/auth-url',
+        {
+          ...params,
+          ...(enterpriseProject
+            ? { auth_mode: ANTIGRAVITY_ENTERPRISE_AUTH_MODE, project_id: enterpriseProject }
+            : {}),
+          ...(proxyUrl ? { proxy_url: proxyUrl } : {}),
+        },
+        signal ? { signal } : undefined
+      );
     }
     return apiClient.get<OAuthStartResponse>('/oauth/auth-url', {
       params,
