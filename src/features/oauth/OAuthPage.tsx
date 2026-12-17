@@ -5,13 +5,16 @@ import { useRevealGroup } from '@/hooks/motion';
 import { useAuthStore, useThemeStore } from '@/stores';
 import iconVertex from '@/assets/icons/vertex.svg';
 import iconCodex from '@/assets/icons/codex.svg';
+import iconAntigravity from '@/assets/icons/antigravity.svg';
 import { KIMI_DISPLAY_NAME } from '@/features/providers/kimi';
 import { OAuthHeader } from './components/OAuthHeader';
+import { LoginProxyField } from './components/LoginProxyField';
 import { ProviderTile, type ProviderTileProps } from './components/ProviderTile';
 import { SponsorCard, type SponsorCardSite } from './components/SponsorCard';
 import { OAuthFlowDialog, type DialogHeading } from './components/OAuthFlowDialog';
 import { VertexImportDialog } from './components/VertexImportDialog';
 import { SiwcBindDialog } from './components/SiwcBindDialog';
+import { AntigravityEnterpriseDialog } from './components/AntigravityEnterpriseDialog';
 import {
   useOAuthFlows,
   usePluginOAuthProviders,
@@ -65,6 +68,12 @@ export function OAuthPage() {
     setSiwcKey((key) => key + 1);
     setSiwcOpen(true);
   };
+  const [enterpriseOpen, setEnterpriseOpen] = useState(false);
+  const [enterpriseKey, setEnterpriseKey] = useState(0);
+  const openEnterprise = () => {
+    setEnterpriseKey((key) => key + 1);
+    setEnterpriseOpen(true);
+  };
 
   const flows = useOAuthFlows({
     providerCards,
@@ -112,6 +121,9 @@ export function OAuthPage() {
     icon: iconOf(card),
   });
 
+  const signInNoteOf = (card: OAuthProviderCard) =>
+    card.kind === 'builtin' && card.signInNoteKey ? t(card.signInNoteKey) : undefined;
+
   const sponsorOf = (card: OAuthProviderCard) =>
     isSponsor(card)
       ? { url: card.sponsor.signUpUrl, label: t('auth_login.kimi_sign_up_button') }
@@ -131,7 +143,20 @@ export function OAuthPage() {
     setDialog({ kind: 'oauth', id: card.id });
     setDialogOpen(true);
     // 已有进行中/失败/刚成功的尝试 → 只是重新打开查看；否则立即开始登录
-    if (!flows.states[card.id]?.status) void flows.startAuth(card.id);
+    const existing = flows.states[card.id];
+    // A failed enterprise attempt must not trap the regular tile in enterprise mode.
+    if (!existing?.status || (existing.status === 'error' && existing.enterpriseProject)) {
+      void flows.startAuth(card.id);
+    }
+  };
+
+  /** Enterprise sign-in reuses the Antigravity flow, started for the given project. */
+  const startEnterprise = (projectId: string) => {
+    setEnterpriseOpen(false);
+    focusedRef.current = 'antigravity';
+    setDialog({ kind: 'oauth', id: 'antigravity' });
+    setDialogOpen(true);
+    void flows.startAuth('antigravity', { enterpriseProject: projectId });
   };
 
   const openVertex = () => {
@@ -198,6 +223,13 @@ export function OAuthPage() {
         addedCount={flows.addedCount}
       />
 
+      {/* 可选登录代理：在点磁贴之前设好，不改变一键登录的快路径 */}
+      <LoginProxyField
+        value={flows.loginProxy}
+        rejectedValue={flows.loginProxyRejected}
+        onChange={flows.setLoginProxy}
+      />
+
       {/* 赞助商独占首行：一张品牌卡收拢两站入口，其余提供商在下方紧凑网格 */}
       {sponsorCards.length > 0 && (
         <SponsorCard
@@ -233,6 +265,13 @@ export function OAuthPage() {
             index={regularCards.length + tileIndexOffset + 1}
             onOpen={openSiwc}
           />
+          <ProviderTile
+            label={t('auth_login.antigravity_enterprise_tile')}
+            caption={t('auth_login.antigravity_enterprise_caption')}
+            icon={iconAntigravity}
+            index={regularCards.length + tileIndexOffset + 2}
+            onOpen={openEnterprise}
+          />
         </div>
       </section>
 
@@ -244,8 +283,14 @@ export function OAuthPage() {
           state={flows.states[dialogCard.id] ?? {}}
           text={(suffix) => flows.providerText(dialogCard.id, suffix)}
           supportsCallback={supportsManualCallback(dialogCard)}
+          signInNote={signInNoteOf(dialogCard)}
           sponsor={sponsorOf(dialogCard)}
-          onStart={() => void flows.startAuth(dialogCard.id)}
+          onStart={() =>
+            // Starting over keeps the attempt's mode: an enterprise login stays enterprise.
+            void flows.startAuth(dialogCard.id, {
+              enterpriseProject: flows.states[dialogCard.id]?.enterpriseProject,
+            })
+          }
           onCancel={() => void flows.cancelAuth(dialogCard.id)}
           onCallbackChange={(value) => flows.setCallbackInput(dialogCard.id, value)}
           onCallbackSubmit={() => void flows.submitCallback(dialogCard.id)}
@@ -269,6 +314,20 @@ export function OAuthPage() {
         onViewAuthFiles={viewAuthFiles}
         onClose={closeDialog}
       />
+
+      {enterpriseKey > 0 && (
+        <AntigravityEnterpriseDialog
+          key={enterpriseKey}
+          open={enterpriseOpen}
+          heading={{
+            title: t('auth_login.antigravity_enterprise_title'),
+            caption: t('auth_login.antigravity_enterprise_caption'),
+            icon: iconAntigravity,
+          }}
+          onSubmit={startEnterprise}
+          onClose={() => setEnterpriseOpen(false)}
+        />
+      )}
 
       {siwcKey > 0 && (
         <SiwcBindDialog

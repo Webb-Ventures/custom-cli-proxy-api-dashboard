@@ -7,9 +7,18 @@ import {
   isManagementOAuthProviderKey,
   normalizeManagementOAuthProviderKey,
 } from '@/utils/providerKeys';
+import { ANTIGRAVITY_ENTERPRISE_AUTH_MODE } from '@/utils/quota/constants';
 
 export type BuiltInOAuthProvider =
-  'codex' | 'anthropic' | 'antigravity' | 'kimi' | 'kimi-ai' | 'xai' | 'devin' | 'meta';
+  | 'codex'
+  | 'anthropic'
+  | 'antigravity'
+  | 'kimi'
+  | 'kimi-ai'
+  | 'xai'
+  | 'devin'
+  | 'meta'
+  | 'copilot';
 
 export interface OAuthStartResponse {
   url: string;
@@ -17,7 +26,22 @@ export interface OAuthStartResponse {
   user_code?: string;
   flow?: string;
   expires_in?: number;
+  /** Antigravity only: the account type the backend will complete this session as. */
+  auth_mode?: string;
+  /** Antigravity enterprise only: the project whose licence the backend will verify. */
+  project_id?: string;
 }
+
+/** The backend started a login without acknowledging the enterprise mode that was requested. */
+export class EnterpriseLoginUnsupportedError extends Error {
+  constructor() {
+    super('The server did not acknowledge the enterprise login');
+    this.name = 'EnterpriseLoginUnsupportedError';
+  }
+}
+
+export const isEnterpriseLoginUnsupportedError = (error: unknown): boolean =>
+  error instanceof EnterpriseLoginUnsupportedError;
 
 export interface OAuthCallbackResponse {
   status: 'ok';
@@ -38,6 +62,37 @@ const normalizeProviderForManagementPath = (provider: string): string => {
   return key === 'anthropic' ? 'claude' : key;
 };
 
+export interface OAuthStartOptions {
+  /**
+   * Session-only proxy for this login and the credential it produces. The backend accepts it
+   * only in a POST body; blank values keep the original GET request.
+   */
+  proxyUrl?: string;
+  /**
+   * Antigravity only: sign in as a Google enterprise subscription licensed on this Google Cloud
+   * project. The backend then skips consumer onboarding and verifies the licence instead.
+   */
+  antigravityEnterpriseProject?: string;
+}
+
+/**
+ * A backend that predates enterprise login accepts auth_mode and project_id, ignores them and
+ * starts a consumer login. Only a response that echoes the enterprise mode is an enterprise
+ * session; any other session is cancelled and the login refused.
+ */
+const requireEnterpriseAcknowledgment = async (
+  response: OAuthStartResponse
+): Promise<OAuthStartResponse> => {
+  const mode = typeof response?.auth_mode === 'string' ? response.auth_mode : '';
+  if (mode.trim().toLowerCase() === ANTIGRAVITY_ENTERPRISE_AUTH_MODE) return response;
+  const state = typeof response?.state === 'string' ? response.state.trim() : '';
+  if (state) {
+    // Best effort: the refusal stands whether or not the cancel succeeds.
+    await apiClient.delete('/oauth/session', { params: { state } }).catch(() => {});
+  }
+  throw new EnterpriseLoginUnsupportedError();
+};
+
 export interface SiwcBindResponse {
   status: 'ok';
   url: string;
@@ -50,11 +105,30 @@ export const oauthApi = {
   startSiwcBind: (name: string, signal?: AbortSignal) =>
     apiClient.post<SiwcBindResponse>('/oauth/siwc/bind', { name }, signal ? { signal } : undefined),
 
-  startAuth: (provider: string, signal?: AbortSignal) => {
+  startAuth: (provider: string, signal?: AbortSignal, options: OAuthStartOptions = {}) => {
     const providerKey = normalizeProviderForManagementPath(provider);
     const params: Record<string, string | boolean> = { provider: providerKey };
     if (WEBUI_SUPPORTED.has(providerKey)) {
       params.is_webui = true;
+    }
+    const proxyUrl = options.proxyUrl?.trim();
+    const enterpriseProject =
+      providerKey === 'antigravity' ? options.antigravityEnterpriseProject?.trim() : undefined;
+    if (proxyUrl || enterpriseProject) {
+      // The backend rejects proxy_url in the query string, so everything moves to the body.
+      // Enterprise options travel the same way to keep the project out of the URL.
+      const started = apiClient.post<OAuthStartResponse>(
+        '/oauth/auth-url',
+        {
+          ...params,
+          ...(enterpriseProject
+            ? { auth_mode: ANTIGRAVITY_ENTERPRISE_AUTH_MODE, project_id: enterpriseProject }
+            : {}),
+          ...(proxyUrl ? { proxy_url: proxyUrl } : {}),
+        },
+        signal ? { signal } : undefined
+      );
+      return enterpriseProject ? started.then(requireEnterpriseAcknowledgment) : started;
     }
     return apiClient.get<OAuthStartResponse>('/oauth/auth-url', {
       params,
